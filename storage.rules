@@ -1,0 +1,46 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath() {
+      return /databases/(default)/documents/users/$(request.auth.uid);
+    }
+
+    function userExists() {
+      return signedIn() && firestore.exists(userPath());
+    }
+
+    function userData() {
+      return firestore.get(userPath()).data;
+    }
+
+    function isSuperAdmin() {
+      return userExists() && userData().role == 'super_admin';
+    }
+
+    function sameCompany(companyId) {
+      return userExists() && userData().companyId == companyId;
+    }
+
+    function isCompanyAdmin() {
+      return userExists() && userData().role == 'company_admin';
+    }
+
+    /** Super admin + all tenant roles (admin, supervisor, operator) may read company files. */
+    function canReadCompanyFiles(companyId) {
+      return isSuperAdmin() || sameCompany(companyId);
+    }
+
+    function canWriteCompanyFiles(companyId) {
+      return isSuperAdmin() || (sameCompany(companyId) && isCompanyAdmin());
+    }
+
+    match /companies/{companyId}/{allPaths=**} {
+      allow read: if canReadCompanyFiles(companyId);
+      allow write: if canWriteCompanyFiles(companyId);
+    }
+  }
+}

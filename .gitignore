@@ -1,0 +1,53 @@
+# Dependencies
+node_modules/
+
+# Secrets & local environment (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
+credentials.json
+*-adminsdk*.json
+*serviceAccount*.json
+serviceAccount.json
+google-credentials.json
+
+# Build output
+client/dist/
+dist/
+dist-ssr/
+
+# Firebase local tooling
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+database-debug.log
+pubsub-debug.log
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Test / coverage
+coverage/
+.nyc_output/
+
+# Optional local overrides
+*.local

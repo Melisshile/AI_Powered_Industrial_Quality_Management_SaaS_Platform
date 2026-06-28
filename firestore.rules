@@ -1,0 +1,184 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function sameCompany(companyId) {
+      return signedIn() && userDoc().companyId == companyId;
+    }
+
+    function isSuperAdmin() {
+      return signedIn() && userDoc().role == 'super_admin';
+    }
+
+    function isCompanyAdmin() {
+      return signedIn() && userDoc().role == 'company_admin';
+    }
+
+    function userProfileExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    /**
+     * First company doc in a batch: user profile does not exist yet in the staged snapshot.
+     * companies/* must be written before users/* in the client batch so the company exists
+     * when users/{uid} is validated.
+     */
+    function isFirstTimeProfileCreation() {
+      return signedIn() && !userProfileExists();
+    }
+
+    match /companies/{companyId} {
+      allow read: if isSuperAdmin() || sameCompany(companyId);
+
+      /**
+       * Only allow bootstrap while the caller has no user profile yet (same moment as batched users/{uid} create).
+       * Enforces document id == data.companyId, required fields, and new tenants start on `trial`.
+       */
+      allow create: if isFirstTimeProfileCreation()
+        && request.resource.data.companyId == companyId
+        && request.resource.data.keys().hasAll([
+          'companyId',
+          'companyName',
+          'industry',
+          'subscriptionPlan',
+          'createdAt',
+        ])
+        && request.resource.data.companyName is string
+        && request.resource.data.industry is string
+        && request.resource.data.subscriptionPlan == 'trial';
+
+      allow update: if isSuperAdmin() || (isCompanyAdmin() && sameCompany(companyId));
+      allow delete: if isSuperAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if isSuperAdmin() || uid == request.auth.uid
+        || (signedIn() && resource.data.companyId == userDoc().companyId && userDoc().companyId != null);
+
+      /**
+       * Bootstrap: super_admin (companyId null), company_admin (company must exist — same batch as companies/*),
+       * operator/supervisor (company must exist — invite flow).
+       */
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == request.auth.uid
+        && (
+          (request.resource.data.role == 'super_admin'
+            && request.resource.data.companyId == null)
+          || (request.resource.data.role == 'company_admin'
+            && request.resource.data.companyId is string
+            && exists(/databases/$(database)/documents/companies/$(request.resource.data.companyId)))
+          || (request.resource.data.role in ['operator', 'supervisor']
+            && request.resource.data.companyId is string
+            && exists(/databases/$(database)/documents/companies/$(request.resource.data.companyId)))
+        );
+
+      allow update: if isSuperAdmin() || uid == request.auth.uid
+        || (isCompanyAdmin() && resource.data.companyId == userDoc().companyId);
+      allow delete: if isSuperAdmin();
+    }
+
+    match /templates/{id} {
+      allow read: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId);
+      allow create: if isCompanyAdmin()
+        && request.resource.data.companyId == userDoc().companyId;
+      allow update, delete: if isCompanyAdmin()
+        && resource.data.companyId == userDoc().companyId;
+    }
+
+    match /reports/{id} {
+      allow read: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId
+            && (userDoc().role in ['company_admin', 'supervisor']
+                || resource.data.operatorId == request.auth.uid));
+      allow create: if signedIn()
+        && request.resource.data.companyId == userDoc().companyId
+        && request.resource.data.operatorId == request.auth.uid;
+      allow update: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId
+            && (userDoc().role in ['company_admin', 'supervisor']
+                || resource.data.operatorId == request.auth.uid));
+      allow delete: if isCompanyAdmin() && sameCompany(resource.data.companyId);
+    }
+
+    match /voiceLogs/{id} {
+      allow read: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId);
+      allow create: if signedIn()
+        && request.resource.data.companyId == userDoc().companyId;
+      allow update, delete: if false;
+    }
+
+    match /analytics/{id} {
+      allow read, write: if false;
+    }
+
+    match /notifications/{id} {
+      allow read: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId);
+      allow create: if false;
+      allow update: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId);
+      allow delete: if isCompanyAdmin() && sameCompany(resource.data.companyId);
+    }
+
+    match /activityLogs/{id} {
+      allow read: if isSuperAdmin()
+        || (signedIn() && resource.data.companyId == userDoc().companyId);
+      allow create: if signedIn();
+      allow update, delete: if false;
+    }
+
+    /* Token is the document ID — unauthenticated get for onboarding */
+    match /invites/{token} {
+      allow get: if resource.data.used == false
+        && resource.data.expiresAt > request.time;
+      allow list: if false;
+
+      allow create: if isCompanyAdmin()
+        && request.resource.data.companyId == userDoc().companyId
+        && request.resource.data.token == token
+        && request.resource.data.used == false
+        && request.resource.data.keys().hasAll([
+          'token',
+          'companyId',
+          'email',
+          'role',
+          'department',
+          'invitedBy',
+          'used',
+          'expiresAt',
+          'createdAt',
+        ]);
+
+      /**
+       * Invite completion: only the signing-in user may mark it used, once, touching
+       * used / usedAt / usedByUid only (immutable invite payload otherwise).
+       */
+      /* Diff-only immutability avoids Timestamp sentinel mismatches on createdAt/expiresAt */
+      allow update: if signedIn()
+        && resource.data.used == false
+        && request.resource.data.used == true
+        && request.resource.data.usedByUid == request.auth.uid
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.token == resource.data.token
+        && request.resource.data.diff(resource.data).affectedKeys().size() == 3
+        && request.resource.data.diff(resource.data).affectedKeys().hasAll([
+          'used',
+          'usedAt',
+          'usedByUid',
+        ]);
+
+      allow delete: if isCompanyAdmin() && resource.data.companyId == userDoc().companyId;
+    }
+  }
+}

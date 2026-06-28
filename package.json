@@ -1,0 +1,9 @@
+{
+  "name": "controlnest",
+  "private": true,
+  "description": "Deploy: run deploy.cmd — needs gcloud + firebase for web hosting and Database rules",
+  "scripts": {
+    "build:client": "npm run build --prefix client",
+    "deploy:firebase": "firebase deploy --only hosting,firestore,storage --project voice-pen-19c5c"
+  }
+}
